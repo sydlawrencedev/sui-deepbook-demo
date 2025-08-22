@@ -1,7 +1,24 @@
 // Import required Sui SDK modules
-import {Transaction} from "@mysten/sui/transactions";
-import {SuiClient} from "@mysten/sui/client";
-import {bcs} from "@mysten/sui/bcs";
+import { Transaction } from "@mysten/sui/transactions";
+import { SuiClient } from "@mysten/sui/client";
+import { DeepBookClient } from "@mysten/deepbook-v3";
+import { bcs } from "@mysten/sui/bcs";
+import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
+import * as dotenv from 'dotenv';
+
+// Load environment variables - try .env.local first, then fall back to .env
+dotenv.config({ path: '.env.local' });
+if (!process.env.SUI_PRIVATE_KEY) {
+    dotenv.config(); // Fall back to .env if .env.local doesn't have the key
+}
+
+// Initialize wallet from private key
+const SUI_PRIVATE_KEY = process.env.SUI_PRIVATE_KEY;
+if (!SUI_PRIVATE_KEY) {
+    throw new Error('SUI_PRIVATE_KEY is not set in .env file');
+}
+
+const keypair = Ed25519Keypair.fromSecretKey(Uint8Array.from(Buffer.from(SUI_PRIVATE_KEY, 'hex')));
 
 // Constants for DeepBook protocol on Sui mainnet
 const DEEPBOOK_PACKAGE_ID = "0x2c8d603bc51326b8c13cef9dd07031a408a48dddb541963357661df5d3204809"
@@ -10,11 +27,22 @@ const USDC_COIN_TYPE = "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb8
 const REGISTRY_ID = "0xaf16199a2dff736e9f07a845f23c5da6df6f756eddb631aed9d24a93efc4549d"
 
 // Sui network URL
-const SUI_NETWORK = "https://fullnode.mainnet.sui.io:443"
+type Environment = 'mainnet' | 'testnet';
+const SUI_ENV: Environment = (process.env.SUI_ENV === 'testnet' ? 'testnet' : 'mainnet');
+const SUI_NETWORK = `https://fullnode.${SUI_ENV}.sui.io:443`;
 
- // Initialize Sui client connected to specified network
-const client = new SuiClient({url: SUI_NETWORK})
-   
+// Initialize Sui client connected to specified network
+const client = new SuiClient({
+    url: SUI_NETWORK
+});
+
+// Initialize DeepBook client with proper configuration
+const deepbookClient = new DeepBookClient({
+    client: client,
+    address: REGISTRY_ID,
+    env: SUI_ENV
+});
+
 // Function to get pool ID for a specific asset pair
 async function getPoolId(
   PACKAGE: string,
@@ -65,10 +93,10 @@ async function getPrice(
     coin1: string,
     coin2: string
 ): Promise<BigInt> {
-    const mid_price_tx = new Transaction()
+    const tx = new Transaction()
 
     // Prepare the Move call to get the mid price
-    mid_price_tx.moveCall({
+    tx.moveCall({
         package: package_id,
         module: "pool",
         function: "mid_price",
@@ -77,15 +105,15 @@ async function getPrice(
             coin2
         ],
         arguments: [
-            mid_price_tx.object(pool_id),
-            mid_price_tx.object.clock()
+            tx.object(pool_id),
+            tx.object.clock()
         ]
     })
 
     // Execute the transaction in dev mode to get the mid price
     const mid_price_bytes = (await client.devInspectTransactionBlock({
-        sender: package_id, // Any address is fine
-        transactionBlock: mid_price_tx
+        sender: keypair.getPublicKey().toSuiAddress(), // Any address is fine
+        transactionBlock: tx
     }))
 
     if (!mid_price_bytes?.results?.[0]?.returnValues?.[0]?.[0]) {
@@ -99,6 +127,80 @@ async function getPrice(
     )))
 
     return mid_price
+}
+
+async function swap(
+    pool_id: string,
+    package_id: string,
+    coin1: string,
+    coin2: string,
+    amount: number = 1000000, // Default to 1 SUI (1 SUI = 1_000_000 MIST)
+    minOut: number = 0 // Minimum amount of base coin to receive
+): Promise<void> {
+    try {
+        // Create a new transaction
+        const tx = new Transaction();
+        
+        /*
+        // Add the swap operation to the transaction
+        const [quoteCoin, baseCoin] = deepbookClient.deepBook.swapExactQuoteForBase({
+            poolKey: pool_id,
+            amount: amount,
+            deepAmount: amount, // Using the same amount as deepAmount for simplicity
+            minOut: minOut
+        })(tx);
+        */
+
+
+        const [baseOut, quoteOut, deepOut] = deepbookClient.deepBook.swapExactBaseForQuote({
+            poolKey: 'SUI_DBUSDC',
+            amount: 1, // amount of SUI to swap
+            deepAmount: 1, // amount of DEEP to pay as fees, excess is returned
+            minOut: 0.1, // minimum amount of DBUSDC to receive or transaction fails
+          })(tx);
+
+          tx.transferObjects([baseOut, quoteOut, deepOut], keypair.getPublicKey().toSuiAddress());
+
+          // https://chatgpt.com/c/68a8f516-26b4-8329-9c27-1077aeb6a4a9
+
+        // Set the sender
+        tx.setSender(keypair.getPublicKey().toSuiAddress());
+
+        console.log('Building and executing transaction...');
+        
+        // Sign and execute the transaction
+        const result = await client.signAndExecuteTransaction({
+            transaction: tx,
+            signer: keypair,
+            options: {
+                showEffects: true,
+                showEvents: true,
+            },
+        });
+
+        console.log('Transaction executed successfully');
+        console.log('Transaction digest:', result.digest);
+        console.log('Effects:', JSON.stringify(result.effects, null, 2));
+        
+        if (result.effects?.status?.status === 'success') {
+            console.log('✅ Swap executed successfully!');
+        } else {
+            console.error('❌ Swap failed:', result.effects?.status?.error);
+        }
+
+        // No explicit return needed as the function is declared to return void
+    } catch (error) {
+        console.error('❌ Error executing swap:');
+        if (error instanceof Error) {
+            console.error(error.message);
+            if (error.stack) {
+                console.error(error.stack);
+            }
+        } else {
+            console.error(error);
+        }
+        throw error;
+    }
 }
 
 /**
@@ -125,6 +227,18 @@ async function main(): Promise<void> {
     // convert into USD
     const mid_price_in_usd = Number(mid_price) / 1000000
     console.log({ mid_price_in_usd })
+    console.log({ pool_id })
+
+    
+    const swap_result = await swap(
+        pool_id,
+        DEEPBOOK_PACKAGE_ID,
+        SUI_COIN_TYPE,
+        USDC_COIN_TYPE
+    )
+
+    console.log({ swap_result })
+    
 }
 
 // Execute the main function
