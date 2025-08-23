@@ -129,39 +129,14 @@ async function getPrice(
     return mid_price
 }
 
-async function swap(
-    pool_id: string,
-    package_id: string,
-    coin1: string,
-    coin2: string,
-    amount: number = 1000000, // Default to 1 SUI (1 SUI = 1_000_000 MIST)
-    minOut: number = 0 // Minimum amount of base coin to receive
-): Promise<void> {
+async function transactSwap(
+    tx: Transaction,
+    baseOut: any,
+    quoteOut: any,
+    deepOut: any
+): Promise<boolean> {
     try {
-        // Create a new transaction
-        const tx = new Transaction();
-        
-        /*
-        // Add the swap operation to the transaction
-        const [quoteCoin, baseCoin] = deepbookClient.deepBook.swapExactQuoteForBase({
-            poolKey: pool_id,
-            amount: amount,
-            deepAmount: amount, // Using the same amount as deepAmount for simplicity
-            minOut: minOut
-        })(tx);
-        */
-
-
-        const [baseOut, quoteOut, deepOut] = deepbookClient.deepBook.swapExactBaseForQuote({
-            poolKey: 'SUI_DBUSDC',
-            amount: 1, // amount of SUI to swap
-            deepAmount: 1, // amount of DEEP to pay as fees, excess is returned
-            minOut: 0.1, // minimum amount of DBUSDC to receive or transaction fails
-          })(tx);
-
-          tx.transferObjects([baseOut, quoteOut, deepOut], keypair.getPublicKey().toSuiAddress());
-
-          // https://chatgpt.com/c/68a8f516-26b4-8329-9c27-1077aeb6a4a9
+        tx.transferObjects([baseOut, quoteOut, deepOut], keypair.getPublicKey().toSuiAddress());
 
         // Set the sender
         tx.setSender(keypair.getPublicKey().toSuiAddress());
@@ -178,14 +153,12 @@ async function swap(
             },
         });
 
-        console.log('Transaction executed successfully');
-        console.log('Transaction digest:', result.digest);
-        console.log('Effects:', JSON.stringify(result.effects, null, 2));
-        
         if (result.effects?.status?.status === 'success') {
             console.log('✅ Swap executed successfully!');
+            return true;
         } else {
             console.error('❌ Swap failed:', result.effects?.status?.error);
+            return false;
         }
 
         // No explicit return needed as the function is declared to return void
@@ -200,6 +173,64 @@ async function swap(
             console.error(error);
         }
         throw error;
+    }
+}
+
+async function swapUSDCForSUI(
+    amount: number = 1, // Default to 1 USDC
+    minOut: number = 0.01 // Default to 0.1 SUI
+): Promise<void> {
+    try {
+
+        console.log("Swapping " + amount + " USDC for SUI")
+
+        // Create a new transaction
+        const tx = new Transaction();
+        
+        const [baseOut, quoteOut, deepOut] = deepbookClient.deepBook.swapExactQuoteForBase({
+            poolKey: 'SUI_USDC',
+            amount: amount, // amount of SUI to swap
+            deepAmount: 1, // amount of DEEP to pay as fees, excess is returned
+            minOut: minOut, // minimum amount of USDC to receive or transaction fails
+        })(tx);
+
+        var success = await transactSwap(tx, baseOut, quoteOut, deepOut);
+        if (success) {
+            console.log("SUCCESS!");
+        } else {
+            console.log("FAIL");
+        }
+        // No explicit return needed as the function is declared to return void
+    } catch (error) {
+        console.error('❌ Error executing swap:');
+    }
+}
+
+async function swapSUIForUSDC(
+    amount: number = 1, // Default to 1 SUI (1 SUI = 1_000_000 MIST)
+    minOut: number = 0.1 // Default to 0.1 USDC
+): Promise<void> {
+    try {
+        console.log("Swapping " + amount + " SUI for USDC")
+        // Create a new transaction
+        const tx = new Transaction();
+
+        const [baseOut, quoteOut, deepOut] = deepbookClient.deepBook.swapExactBaseForQuote({
+            poolKey: 'SUI_USDC',
+            amount: amount, // amount of SUI to swap
+            deepAmount: 1, // amount of DEEP to pay as fees, excess is returned
+            minOut: minOut, // minimum amount of USDC to receive or transaction fails
+        })(tx);
+
+        var success = await transactSwap(tx, baseOut, quoteOut, deepOut);
+        if (success) {
+            console.log("SUCCESS!");
+        } else {
+            console.log("FAIL");
+        }
+        // No explicit return needed as the function is declared to return void
+    } catch (error) {
+        console.error('❌ Error executing swap:');
     }
 }
 
@@ -230,14 +261,9 @@ async function main(): Promise<void> {
     console.log({ pool_id })
 
     
-    const swap_result = await swap(
-        pool_id,
-        DEEPBOOK_PACKAGE_ID,
-        SUI_COIN_TYPE,
-        USDC_COIN_TYPE
-    )
+    // const swap_result = await swapSUIForUSDC(1, 0.1);
+   const swap_result = await swapUSDCForSUI(mid_price_in_usd, 0.1);
 
-    console.log({ swap_result })
     
 }
 
