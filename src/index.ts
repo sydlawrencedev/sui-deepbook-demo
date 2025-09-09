@@ -259,20 +259,13 @@ async function main(): Promise<void> {
     const mid_price_in_usd = Number(mid_price) / 1000000
     console.log({ mid_price_in_usd })
     console.log({ pool_id })
-
     
     // const swap_result = await swapSUIForUSDC(1, 0.1);
    const swap_result = await swapUSDCForSUI(mid_price_in_usd, 0.1);
-
     
 }
 
 // Execute the main function
 main().then((_: any) => {})
-
-
-
-
-
 
 
